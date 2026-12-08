@@ -118,6 +118,10 @@ class LoadConfig:
         None  # Path to rollout quantization profile (e.g., /root/profile.7b.pt)
     )
 
+    # QFuRA adapter serving options (Mode 1: merge at load time, Mode 2: runtime adapter)
+    qfura_adapter: Optional[str] = None
+    qfura_mode: str = "merge"
+
     # For multi-layer MTP
     draft_model_idx: Optional[int] = None
 

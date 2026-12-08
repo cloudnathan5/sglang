@@ -84,6 +84,9 @@ class MarlinMoeQuantInfo(MoeQuantInfo):
     w2_bias: Optional[torch.Tensor] = None
     # ScalarType id of the weights; None infers it from weight_bits and scales.
     quant_type_id: Optional[int] = None
+    # Optional QFuRA Mode 2 pre-fused per-expert block-diagonal transforms [E, n, b, b].
+    qfura_r1_eff: Optional[torch.Tensor] = None
+    qfura_r2_eff: Optional[torch.Tensor] = None
 
 
 @register_fused_func("none", "marlin")
@@ -184,6 +187,8 @@ def fused_experts_none_to_marlin(
         no_combine=runner_config.no_combine,
         no_combine_keep_router_weight=runner_config.no_combine_keep_router_weight,
         apply_router_weight_on_input=runner_config.apply_router_weight_on_input,
+        qfura_r1_eff=quant_info.qfura_r1_eff,
+        qfura_r2_eff=quant_info.qfura_r2_eff,
     ).to(hidden_states.dtype)
 
     return StandardCombineInput(

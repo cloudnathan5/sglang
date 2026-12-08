@@ -347,6 +347,8 @@ def build_load_config(
         modelexpress_url=modelexpress_url_of(server_args),
         modelexpress_transport=modelexpress_transport_of(server_args),
         rl_quant_profile=get_model().rl_quant_profile,
+        qfura_adapter=get_model().qfura_adapter,
+        qfura_mode=get_model().qfura_mode,
         draft_model_idx=draft_model_idx,
         weight_cache_mode=weight_cache_mode,
         weight_cache_socket=weight_cache_socket,

@@ -180,6 +180,8 @@ def fused_marlin_moe(
     no_combine: bool = False,
     no_combine_keep_router_weight: bool = True,
     apply_router_weight_on_input: bool = False,
+    qfura_r1_eff: Optional[torch.Tensor] = None,
+    qfura_r2_eff: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
     """
     This function computes a Mixture of Experts (MoE) layer using two sets of
@@ -352,8 +354,19 @@ def fused_marlin_moe(
         or torch.cuda.get_device_capability(hidden_states.device)[0] >= 9
     ) and not (is_mxfp4_marlin or is_mxfp8_marlin)
 
+    if qfura_r1_eff is not None:
+        from sglang.srt.qfura.qfura_adapter import apply_moe_qfura_r
+
+        gemm1_input = apply_moe_qfura_r(hidden_states, topk_ids, qfura_r1_eff)
+        gemm1_topk = 1
+        gemm1_size_m = M * topk
+    else:
+        gemm1_input = hidden_states
+        gemm1_topk = topk
+        gemm1_size_m = M
+
     intermediate_cache1 = moe_wna16_marlin_gemm(
-        hidden_states,
+        gemm1_input,
         intermediate_cache1,
         w1,
         w1_bias,
@@ -368,7 +381,7 @@ def fused_marlin_moe(
         num_tokens_post_padded,
         topk_weights,
         moe_block_size=block_size_m,
-        top_k=topk,
+        top_k=gemm1_topk,
         # Weighting GEMM1's output rows equals weighting its input (up to
         # rounding) since there is no w1 bias; with NVFP4 the kernel folds the
         # global scale into the same factor.
@@ -377,7 +390,7 @@ def fused_marlin_moe(
         expert_ids_are_sorted=expert_map is None,
         has_inactive_prefix_count=expert_map is None,
         b_q_type=scalar_type1,
-        size_m=M,
+        size_m=gemm1_size_m,
         size_n=gemm1_n,
         size_k=K,
         is_k_full=is_k_full,
@@ -422,9 +435,18 @@ def fused_marlin_moe(
     else:
         raise ValueError(f"Unsupported activation: {activation=}, with {is_gated=}")
 
+    if qfura_r2_eff is not None:
+        from sglang.srt.qfura.qfura_adapter import apply_moe_qfura_r_flat
+
+        gemm2_input = apply_moe_qfura_r_flat(
+            intermediate_cache2, topk_ids.reshape(-1), qfura_r2_eff
+        )
+    else:
+        gemm2_input = intermediate_cache2
+
     # Gate-up is dead; the down GEMM defines inactive rows in the shared output.
     intermediate_cache3 = moe_wna16_marlin_gemm(
-        intermediate_cache2,
+        gemm2_input,
         intermediate_cache3,
         w2,
         w2_bias,

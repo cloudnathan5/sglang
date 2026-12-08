@@ -3372,6 +3372,8 @@ class ModelOptNvFp4FusedMoEMethod(FusedMoEMethodBase):
             w2_global_scale=layer.w2_weight_scale_2,
             expert_map=expert_map,
             global_num_experts=global_num_experts,
+            qfura_r1_eff=getattr(layer, "_qfura_r1_eff", None),
+            qfura_r2_eff=getattr(layer, "_qfura_r2_eff", None),
         )
 
     def apply(

@@ -355,6 +355,17 @@ class Model(msgspec.Struct):
         Optional[str],
         "Path to the FlashRL quantization profile. Required when using --load-format flash_rl.",
     ] = None  # For flash_rl load format
+    qfura_adapter: A[
+        Optional[str],
+        "Path to a QFuRA adapter checkpoint directory (containing adapter_model.safetensors).",
+    ] = None
+    qfura_mode: A[
+        Literal["merge", "runtime"],
+        (
+            "QFuRA adapter serving mode: 'merge' folds L*S*R at load time (zero inference overhead), "
+            "'runtime' keeps frozen NVFP4 L and applies R*S live for sub-second adapter hot-swapping."
+        ),
+    ] = "merge"
 
     # -------------------------------------------------------------------------
     # Model weight update and weight loading

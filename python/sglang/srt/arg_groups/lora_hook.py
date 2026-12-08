@@ -243,7 +243,15 @@ def _has_routed_experts(model_config: Any) -> bool:
 
 @register_post_process
 def resolve_lora_moe_runner_backend(view: Any) -> dict:
-    """Pick the family's default lora_* runner for expert-targeted v2 LoRA."""
+    """Pick the family's default lora_* runner for expert-targeted v2 LoRA (or marlin for QFuRA runtime)."""
+    qfura_adapter = getattr(view, "qfura_adapter", None)
+    qfura_mode = getattr(view, "qfura_mode", "merge")
+    if qfura_adapter and qfura_mode == "runtime" and view.moe_runner_backend == "auto":
+        logger.info(
+            "--moe-runner-backend auto -> marlin: --qfura-mode runtime uses Marlin W4A16 "
+            "NVFP4 MoE for live per-expert R*S transforms"
+        )
+        return {"moe_runner_backend": "marlin"}
     if (
         view.moe_runner_backend != "auto"
         or view.lora_backend != "triton_v2"

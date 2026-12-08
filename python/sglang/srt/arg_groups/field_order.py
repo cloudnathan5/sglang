@@ -34,6 +34,8 @@ POSITIONAL_FIELD_ORDER = (
     "modelopt_export_path",
     "quantize_and_serve",
     "rl_quant_profile",
+    "qfura_adapter",
+    "qfura_mode",
     "enable_tf32_matmul",
     "mem_fraction_static",
     "max_running_requests",

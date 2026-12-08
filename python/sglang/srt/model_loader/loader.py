@@ -1124,9 +1124,26 @@ class DefaultModelLoader(BaseModelLoader):
                     quant_config,
                 )
 
-            self.load_weights_and_postprocess(
-                model, self._get_all_weights(model_config, model), target_device
+            weights = self._get_all_weights(model_config, model)
+            from sglang.srt.qfura import (
+                QFuRAAdapterStore,
+                install_qfura_runtime_adapters,
+                resolve_qfura_config,
             )
+
+            qfura_adapter, qfura_mode = resolve_qfura_config(self.load_config)
+            qfura_store = None
+            if qfura_adapter:
+                qfura_store = QFuRAAdapterStore(qfura_adapter)
+                weights = qfura_store.wrap_weights_iterator(
+                    weights, mode=qfura_mode, compute_device=target_device
+                )
+
+            self.load_weights_and_postprocess(
+                model, weights, target_device
+            )
+            if qfura_store is not None and qfura_mode == "runtime":
+                install_qfura_runtime_adapters(model, qfura_store, target_device)
 
         return model.eval()
 
