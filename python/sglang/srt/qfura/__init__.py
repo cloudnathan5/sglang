@@ -9,6 +9,7 @@ from sglang.srt.qfura.qfura_adapter import (
     install_qfura_runtime_adapters,
     quantize_nvfp4,
     quantize_nvfp4_modelopt,
+    resolve_qfura_config,
     swap_qfura_adapter,
 )
 
@@ -21,5 +22,6 @@ __all__ = [
     "install_qfura_runtime_adapters",
     "quantize_nvfp4",
     "quantize_nvfp4_modelopt",
+    "resolve_qfura_config",
     "swap_qfura_adapter",
 ]

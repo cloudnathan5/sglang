@@ -364,9 +364,9 @@ def _apply_dense_r_eff(x: torch.Tensor, r_eff: torch.Tensor) -> torch.Tensor:
     """Apply block-diagonal ``r_eff [n, b, b]`` to ``x [..., n*b]`` via one batched GEMM."""
     orig_shape = x.shape
     n, b, _ = r_eff.shape
-    x_2d = x.reshape(-1, n, b).transpose(0, 1)  # [n, T, b]
+    x_2d = x.reshape(-1, n, b).transpose(0, 1).contiguous()  # [n, T, b]
     z = torch.bmm(x_2d, r_eff)  # [n, T, b]
-    return z.transpose(0, 1).reshape(orig_shape)
+    return z.transpose(0, 1).contiguous().reshape(orig_shape)
 
 
 # ---------------------------------------------------------------------------
@@ -644,18 +644,18 @@ class QFuRAAdapterStore:
                 out_gu = l_gu_q
                 out_dn = l_dn_q
 
-            # Re-quantize each expert projection to ModelOpt NVFP4 and yield back to SGLang loader
+            # Re-quantize each expert projection to ModelOpt NVFP4 and yield back to SGLang loader.
+            # Quantize [gate; up] jointly so gate_proj and up_proj share an identical weight_scale_2
+            # (required by FlashInfer CUTLASS and Marlin NVFP4 kernels).
             for local_i, eid in enumerate(range(start, end)):
-                w_gate = out_gu[local_i, :inter, :]
-                w_up = out_gu[local_i, inter:, :]
-                w_down = out_dn[local_i]
-                for proj_name, w_proj in (
-                    ("gate_proj", w_gate),
-                    ("up_proj", w_up),
-                    ("down_proj", w_down),
+                p_gu, s_gu, s2_gu = quantize_nvfp4_modelopt(out_gu[local_i])
+                p_dn, s_dn, s2_dn = quantize_nvfp4_modelopt(out_dn[local_i])
+                for proj_name, p_u8, s_fp8, s2_f32 in (
+                    ("gate_proj", p_gu[:inter].contiguous(), s_gu[:inter].contiguous(), s2_gu),
+                    ("up_proj", p_gu[inter:].contiguous(), s_gu[inter:].contiguous(), s2_gu.clone()),
+                    ("down_proj", p_dn, s_dn, s2_dn),
                 ):
                     orig_dev = buffered[(eid, proj_name)]["weight"].device
-                    p_u8, s_fp8, s2_f32 = quantize_nvfp4_modelopt(w_proj)
                     base_key = f"{raw_prefix}.{eid}.{proj_name}"
                     yield f"{base_key}.weight", p_u8.to(orig_dev)
                     yield f"{base_key}.weight_scale", s_fp8.to(orig_dev)
@@ -843,10 +843,10 @@ class _QFuRAFusedDenseRuntimeWrapper(nn.Module):
         if self.same_block_shape:
             # x: [T, n, b] -> [P*n, T, b] @ [P*n, b, b] -> [P, T, K]
             n, b = self._r_n, self._r_b
-            x_nb = x.reshape(t, n, b).transpose(0, 1)  # [n, T, b]
-            x_rep = x_nb.unsqueeze(0).expand(p, n, t, b).reshape(p * n, t, b)
+            x_nb = x.reshape(t, n, b).transpose(0, 1).contiguous()  # [n, T, b]
+            x_rep = x_nb.unsqueeze(0).expand(p, n, t, b).reshape(p * n, t, b).contiguous()
             r_flat = self.r_eff_stack.reshape(p * n, b, b)
-            z_all = torch.bmm(x_rep, r_flat).view(p, n, t, b).permute(0, 2, 1, 3).reshape(p, t, n * b)
+            z_all = torch.bmm(x_rep, r_flat).view(p, n, t, b).permute(0, 2, 1, 3).contiguous().reshape(p, t, n * b)
             w_splits = weight.split(self.sub_out_sizes, dim=0)
             b_splits = bias.split(self.sub_out_sizes, dim=0) if bias is not None else (None,) * p
             outs = [F.linear(z_all[i], w_splits[i], b_splits[i]) for i in range(p)]
@@ -913,17 +913,35 @@ def install_qfura_runtime_adapters(
             continue
 
         # 2. Unfused dense linear layer
-        if canon in store.dense and hasattr(module, "weight"):
-            r_eff = store.build_dense_r_eff(canon, device=device, dtype=module.weight.dtype)
-            setattr(parent, child_name, _QFuRADenseRuntimeWrapper(module, r_eff, canon))
-            n_dense += 1
-            continue
+        # Note: SGLang Qwen3.5/Qwen4AttentionDecoderLayer places `o_proj` directly on the
+        # decoder layer (`layers.{L}.o_proj`) rather than `layers.{L}.self_attn.o_proj`.
+        if hasattr(module, "weight"):
+            dense_key = None
+            if canon in store.dense:
+                dense_key = canon
+            else:
+                canon_parent = canon.rsplit(".", 1)[0] if "." in canon else ""
+                alt_key = f"{canon_parent}.self_attn.{child_name}" if canon_parent else f"self_attn.{child_name}"
+                if alt_key in store.dense:
+                    dense_key = alt_key
+            if dense_key is not None:
+                r_eff = store.build_dense_r_eff(dense_key, device=device, dtype=module.weight.dtype)
+                setattr(parent, child_name, _QFuRADenseRuntimeWrapper(module, r_eff, dense_key))
+                n_dense += 1
+                continue
 
         # 3. Fused dense linear layer (qkv_proj, gate_up_proj, in_proj_qkvz)
         sub_names = _FUSED_LINEAR_SUBPROJS.get(child_name)
         if sub_names is not None and hasattr(module, "weight"):
             canon_parent = canon.rsplit(".", 1)[0] if "." in canon else ""
             sub_keys = tuple(f"{canon_parent}.{s}" if canon_parent else s for s in sub_names)
+            if not all(k in store.dense for k in sub_keys):
+                alt_keys = tuple(
+                    f"{canon_parent}.self_attn.{s}" if canon_parent else f"self_attn.{s}"
+                    for s in sub_names
+                )
+                if all(k in store.dense for k in alt_keys):
+                    sub_keys = alt_keys
             if all(k in store.dense for k in sub_keys):
                 out_sizes = _infer_fused_sub_out_sizes(module, sub_keys, store)
                 assert sum(out_sizes) == module.weight.shape[0], (
@@ -938,6 +956,10 @@ def install_qfura_runtime_adapters(
                     child_name,
                     _QFuRAFusedDenseRuntimeWrapper(module, sub_keys, out_sizes, r_effs),
                 )
+                # Disable GatedDeltaNet's cached fused (in_proj_qkvz + in_proj_ba) weight bypass
+                # so forward always calls our wrapped `in_proj_qkvz(hidden_states)`.
+                if child_name == "in_proj_qkvz" and hasattr(parent, "_fused_in_proj_weight"):
+                    parent._fused_in_proj_weight = None
                 n_fused += 1
 
     model._qfura_runtime_installed = True
